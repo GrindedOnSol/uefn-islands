@@ -131,18 +131,31 @@ class Catalog(object):
             except Exception as e:
                 log("CATALOG_READ_ERROR|%s|%s" % (p, e))
         if not self.paths:
-            # Catalog file missing: scan the asset registry directly.
+            # Catalog file missing: scan the asset registry directly (UEFN 6.0 multi-class scan).
             try:
                 ar = self.unreal.AssetRegistryHelpers.get_asset_registry()
                 found = set()
-                try:
-                    bps = ar.get_assets_by_class(self.unreal.TopLevelAssetPath("/Script/Engine", "Blueprint"), True)
-                except Exception:
+                bps = []
+                for cls_name in ("Blueprint", "BlueprintGeneratedClass"):
+                    try:
+                        bps.extend(ar.get_assets_by_class(self.unreal.TopLevelAssetPath("/Script/Engine", cls_name), True))
+                    except Exception:
+                        pass
+                if not bps:
                     bps = ar.get_all_assets()
                 for a in bps:
                     pkg = str(a.package_name)
-                    if pkg.startswith("/CRD_") or "/Creative/Devices/" in pkg:
-                        found.add("%s.%s_C" % (pkg, str(a.asset_name)))
+                    an = str(a.asset_name)
+                    if (
+                        pkg.startswith("/CRD_")
+                        or "/Creative/Devices/" in pkg
+                        or "/CreativeCoreDevices/" in pkg
+                        or "/Items/Traps/Blueprints/" in pkg
+                        or "Device_" in an
+                        or "CP_Device_" in an
+                    ):
+                        suffix = "" if an.endswith("_C") else "_C"
+                        found.add("%s.%s%s" % (pkg, an, suffix))
                 self.paths = sorted(found)
                 self.source = "asset_registry_scan"
             except Exception as e:
@@ -192,14 +205,39 @@ class Catalog(object):
         scored.sort(key=lambda t: (-t[0], len(t[1]), t[1]))
         return [p for _, p in scored]
 
+    def _is_actor_class(self, cls):
+        u = self.unreal
+        try:
+            if cls is None:
+                return False
+            actor_cls = u.Actor.static_class()
+            if hasattr(cls, "is_child_of"):
+                return bool(cls.is_child_of(actor_cls))
+            return issubclass(cls, u.Actor)
+        except Exception:
+            return True
+
     def _load_spawnable(self, path):
         u = self.unreal
         base = path[:-2] if path.endswith("_C") else path
+        # Skip non-Actor assets and disallowed internal Creative meshes/materials (UEFN 6.0 validation).
+        low = base.lower()
+        bname = low.split(".")[-1].split("/")[-1]
+        for bad_dir in (
+            "/materials/", "/textures/", "/ui/", "/icons/", "/meshes/", "/fx/",
+            "niagara", "cp_devicezone_holobase", "/devicezone_base/meshes/",
+            "simulationentity", "chaosdebugdraw",
+        ):
+            if bad_dir in low:
+                return None
+        for bad_pfx in ("mi_", "m_", "t_", "s_", "wbp_", "ns_", "sm_"):
+            if bname.startswith(bad_pfx):
+                return None
         # Generated class first.
         for cp in [path if path.endswith("_C") else path + "_C", path]:
             try:
                 c = u.load_class(None, cp)
-                if c:
+                if c and self._is_actor_class(c):
                     return ("class", c, cp)
             except Exception:
                 pass
@@ -208,11 +246,10 @@ class Catalog(object):
             if obj:
                 try:
                     gc = obj.generated_class()
-                    if gc:
+                    if gc and self._is_actor_class(gc):
                         return ("class", gc, base)
                 except Exception:
                     pass
-                return ("object", obj, base)
         except Exception:
             pass
         return None
@@ -734,14 +771,250 @@ PROPS = {
 }
 
 
+
+def discover_verse_classes(device_names, project_hints=()):
+    """Dynamic UEFN 6.0 multi-root VerseClass & GUID mount discovery (no hardcoded GUIDs)."""
+    verse_classes = {}
+    verse_debug = []
+    guid_re = re.compile(r"^/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    try:
+        ar = unreal.AssetRegistryHelpers.get_asset_registry()
+        for ad in ar.get_all_assets():
+            an = str(ad.asset_name)
+            pn = str(ad.package_name)
+            cls_n = str(ad.asset_class_path.asset_name) if hasattr(ad, "asset_class_path") else ""
+            if cls_n != "VerseClass" and "Blueprint" not in cls_n:
+                continue
+            an_n = norm(an)
+            for vname in device_names:
+                if vname in verse_classes:
+                    continue
+                if norm(vname) == an_n or an_n == "bp" + norm(vname):
+                    try:
+                        obj = ad.get_asset()
+                        if obj:
+                            if hasattr(obj, "generated_class") and obj.generated_class():
+                                verse_classes[vname] = obj.generated_class()
+                            else:
+                                verse_classes[vname] = obj
+                            verse_debug.append("AR_OK:%s=%s.%s" % (vname, pn, an))
+                            break
+                    except Exception as _ae:
+                        verse_debug.append("AR_ERR:%s=%s" % (vname, _ae))
+                    for cp in ("%s.%s" % (pn, an), "%s.%s_C" % (pn, an)):
+                        try:
+                            c = unreal.load_class(None, cp) or unreal.load_object(None, cp)
+                            if c:
+                                verse_classes[vname] = c
+                                verse_debug.append("LOAD_OK:%s=%s" % (vname, cp))
+                                break
+                        except Exception:
+                            pass
+    except Exception as _ve:
+        verse_debug.append("SCAN_ERR:%s" % _ve)
+
+    # Dynamically discover project mount roots (including ANY project GUID mount /<guid>/_Verse.<name>)
+    roots = ["/_Verse"]
+    try:
+        ar2 = unreal.AssetRegistryHelpers.get_asset_registry()
+        for r in ar2.get_sub_paths("/", False):
+            rs = str(r).rstrip("/")
+            if not rs or rs in roots:
+                continue
+            low_r = rs.lower()
+            if (
+                guid_re.match(rs)
+                or any(h.lower() in low_r for h in project_hints)
+                or "verse" in low_r
+            ):
+                roots.append(rs)
+    except Exception:
+        pass
+    log("VERSE_SCAN_ROOTS|%s" % ",".join(roots))
+
+    for vname in device_names:
+        if vname in verse_classes:
+            continue
+        cands = []
+        for rt in roots:
+            rt_clean = rt.strip("/")
+            cands.extend([
+                "%s/_Verse.%s" % (rt, vname),
+                "%s/_Verse/VNI/%s.%s" % (rt, rt_clean, vname),
+                "%s/%s.%s_C" % (rt, vname, vname),
+                "%s.%s" % (rt, vname),
+            ])
+        for h in project_hints:
+            cands.extend([
+                "/%s/_Verse.%s" % (h, vname),
+                "/_Verse/VNI/%s.%s" % (h, vname),
+            ])
+        cands.append("/Game/%s.%s_C" % (vname, vname))
+        for cp in cands:
+            try:
+                c = unreal.load_class(None, cp) or unreal.load_object(None, cp)
+                if c:
+                    verse_classes[vname] = c
+                    verse_debug.append("ROOT_OK:%s=%s" % (vname, cp))
+                    break
+            except Exception:
+                pass
+    return verse_classes, verse_debug
+
+
+def deduplicate_island_settings():
+    """Ensure strictly ONE IslandSettings / FortMinigameSettingsBuilding actor exists in the level."""
+    try:
+        is_actors = []
+        for a in unreal.EditorLevelLibrary.get_all_level_actors():
+            cn = a.get_class().get_name().lower()
+            cp = a.get_class().get_path_name().lower()
+            lb = a.get_actor_label().lower()
+            if (
+                "islandsettings" in cn
+                or "island_settings" in cn
+                or "minigamesettings" in cn
+                or "experiencesettings" in cn
+                or "fortminigamesettingsbuilding" in cn
+                or "device_experiencesettings" in cp
+                or "island settings" in lb
+                or "islandsettings" in lb
+            ):
+                is_actors.append(a)
+        info = "found=%d(%s)" % (
+            len(is_actors),
+            ",".join("%s[%s]" % (x.get_actor_label(), x.get_class().get_name()) for x in is_actors[:5]),
+        )
+        if len(is_actors) > 1:
+            for dup in is_actors[1:]:
+                unreal.EditorLevelLibrary.destroy_actor(dup)
+            info += "|removed=%d" % (len(is_actors) - 1)
+            log("ISLAND_SETTINGS_DEDUPED|%s" % info)
+        else:
+            log("ISLAND_SETTINGS_OK|%s" % info)
+        return info
+    except Exception as e:
+        log("ISLAND_SETTINGS_WARN|%s" % e)
+        return "err=%s" % e
+
+
+def cleanup_disallowed_actors():
+    """Pre-save UEFN 6.0 publishing validation guard: destroy stray SimulationEntity,
+    ChaosDebugDrawComponent actors, and StaticMeshActors referencing internal /Game/Creative/Devices/ meshes."""
+    cleaned = []
+    try:
+        actors = list(unreal.EditorLevelLibrary.get_all_level_actors())
+        for a in actors:
+            reason = None
+            try:
+                cls = a.get_class()
+                cn = cls.get_name()
+                cp = cls.get_path_name()
+                cn_l = cn.lower()
+                cp_l = cp.lower()
+                lb = a.get_actor_label()
+                # 1. Disallowed SceneGraph / Entity experimental actors
+                if "simulationentity" in cn_l or "/script/entity." in cp_l:
+                    reason = "SimulationEntity"
+                # 2. Disallowed ChaosDebugDraw actors or components
+                elif "chaosdebugdraw" in cn_l or "chaosdebugdraw" in cp_l:
+                    reason = "ChaosDebugDrawActor"
+                else:
+                    try:
+                        comps = a.get_components_by_class(unreal.ActorComponent)
+                    except Exception:
+                        comps = []
+                    for comp in comps:
+                        ccn = comp.get_class().get_name().lower()
+                        ccp = comp.get_class().get_path_name().lower()
+                        if "chaosdebugdrawcomponent" in ccn or "chaosdebugdrawcomponent" in ccp:
+                            reason = "ChaosDebugDrawComponent"
+                            break
+                        if "simulationentity" in ccn or "/script/entity." in ccp:
+                            reason = "SimulationEntityComponent"
+                            break
+                # 3. StaticMeshActor referencing illegal internal /Game/Creative/Devices/ mesh/material
+                if reason is None and cn_l == "staticmeshactor":
+                    try:
+                        smcs = a.get_components_by_class(unreal.StaticMeshComponent)
+                    except Exception:
+                        smcs = []
+                    for smc in smcs:
+                        try:
+                            sm = smc.get_editor_property("static_mesh")
+                            if sm:
+                                smp = sm.get_path_name().lower()
+                                if "/game/creative/devices/" in smp or "cp_devicezone_holobase" in smp:
+                                    reason = "IllegalCreativeDeviceMesh:%s" % sm.get_name()
+                                    break
+                        except Exception:
+                            pass
+                        try:
+                            for mi in range(smc.get_num_materials()):
+                                mat = smc.get_material(mi)
+                                if mat and "/game/creative/devices/" in mat.get_path_name().lower():
+                                    reason = "IllegalCreativeDeviceMaterial:%s" % mat.get_name()
+                                    break
+                        except Exception:
+                            pass
+                        if reason:
+                            break
+                if reason is not None:
+                    unreal.EditorLevelLibrary.destroy_actor(a)
+                    cleaned.append((lb, cn, reason))
+                    log("CLEANED_DISALLOWED|%s|%s|%s" % (lb, cn, reason))
+            except Exception as _ae:
+                log("CLEANUP_ACTOR_WARN|%s" % _ae)
+    except Exception as e:
+        log("CLEANUP_DISALLOWED_WARN|%s" % e)
+    log("CLEANUP_DISALLOWED_TOTAL|%d" % len(cleaned))
+    return cleaned
+
+
+def save_all_packages():
+    """Save current level and all dirty packages cleanly for UEFN Upload to Private Version."""
+    saved_dirty = False
+    try:
+        saved_dirty = bool(unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True))
+        log("DIRTY_PACKAGES_SAVED|%s" % saved_dirty)
+    except Exception as e:
+        log("DIRTY_PACKAGES_SAVE_WARN|%s" % e)
+    try:
+        unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
+        log("LEVEL_SAVED")
+    except Exception as e:
+        log("LEVEL_SAVE_SKIPPED|%s" % e)
+    return saved_dirty
+
+
 def wire_all(placer, A):
     w = Wirer(placer)
     V = {}
-    for name in VERSE_DEVICES:
-        a = placer.find_verse_device([name], [name])
+    verse_classes, verse_debug = discover_verse_classes(VERSE_DEVICES, ("DemonRush", "DemonRushEndless", "KPDH"))
+    w.verse_debug = verse_debug
+    z = placer.floor_z
+    for idx, name in enumerate(VERSE_DEVICES):
+        a = placer.find_verse_device([name], [name, "DR_Verse_" + name])
+        if a is None and name in verse_classes:
+            try:
+                loc = unreal.Vector(-1800.0 + idx * 140.0, -1800.0, z)
+                a = placer.sub.spawn_actor_from_class(verse_classes[name], loc)
+                if a is not None:
+                    label = "DR_Verse_" + name
+                    a.set_actor_label(label)
+                    try:
+                        a.set_folder_path(PREFIX + "/Verse")
+                    except Exception:
+                        pass
+                    placer.by_label[label] = a
+                    placer.actors.append(a)
+                    placer.placed.append((label, "verse:" + name, (loc.x, loc.y, loc.z)))
+                    log("VERSE_DEVICE_SPAWNED|%s|%s" % (name, describe(a)))
+            except Exception as _se:
+                log("VERSE_SPAWN_ERROR|%s|%s" % (name, _se))
         V[name] = a
         log(("VERSE_DEVICE_FOUND|%s|%s|%s" % (name, describe(a), a.get_class().get_path_name())) if a is not None
-            else "VERSE_DEVICE_MISSING|%s|place it in the level, then rerun to auto-wire" % name)
+            else "VERSE_DEVICE_MISSING|%s|compile Verse, then rerun to auto-spawn and wire" % name)
         if a is None:
             w.missing_devices.append(name)
     M = "demon_rush_wave_manager"
@@ -837,14 +1110,33 @@ def main():
         cat = Catalog(unreal)
         placer = Placer(unreal, cat, PREFIX)
         log("INITIAL_ACTORS|%d" % len(placer.actors))
+        is_info = "unknown"
+        cleaned = []
         with unreal.ScopedEditorTransaction("Assemble Demon Rush Endless"):
             A = build(placer)
             w, V = wire_all(placer, A)
+            is_info = deduplicate_island_settings()
+            cleaned = cleanup_disallowed_actors()
+        save_all_packages()
         try:
-            unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
-            log("LEVEL_SAVED")
-        except Exception as e:
-            log("LEVEL_SAVE_SKIPPED|%s" % e)
+            all_a = unreal.EditorLevelLibrary.get_all_level_actors()
+            summary = [
+                "DR_V2_STATUS_SUMMARY",
+                "TOTAL_ACTORS=%d" % len(all_a),
+                "PLACED=%d REUSED=%d FAILED=%d" % (len(placer.placed), len(placer.reused), len(placer.failed)),
+                "WIRED=%d MANUAL=%d" % (len(w.wired), len(w.manual)),
+                "VERSE_FOUND=%d/%d" % (sum(1 for v in V.values() if v is not None), len(VERSE_DEVICES)),
+                "VERSE_KEYS=" + ",".join("%s:%s" % (k, "OK" if V.get(k) else "MISSING") for k in VERSE_DEVICES),
+                "ISLAND_SETTINGS=" + is_info,
+                "CLEANED_DISALLOWED=%d" % len(cleaned),
+                "VERSE_DEBUG=" + " | ".join(getattr(w, "verse_debug", [])[:10]),
+            ]
+            for line in summary:
+                log(line)
+            with open(r"C:\Users\user\dr_v2_status.txt", "w", encoding="utf-8") as sf:
+                sf.write("\n".join(summary) + "\n")
+        except Exception as _se:
+            log("SUMMARY_WARN|%s" % _se)
     except Exception:
         err = traceback.format_exc()
         log(err)
