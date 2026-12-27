@@ -52,7 +52,7 @@ for ad in ar.get_assets_by_class(unreal.TopLevelAssetPath("/Script/Engine", "Sta
     if not is_safe(pkg):
         continue
     name_l = str(ad.asset_name).lower()
-    full = str(ad.get_soft_object_path())
+    full = f"{ad.package_name}.{ad.asset_name}"
     for ck, kws in cats.items():
         if len(found_meshes[ck]) < 20 and any(w in name_l for w in kws):
             found_meshes[ck].append(full)
@@ -64,7 +64,7 @@ for cls_name in ("BlueprintGeneratedClass", "Blueprint"):
         if not is_safe(pkg):
             continue
         name_l = str(ad.asset_name).lower()
-        full = str(ad.get_soft_object_path())
+        full = f"{ad.package_name}.{ad.asset_name}"
         for ck, kws in cats.items():
             if len(found_bp[ck]) < 15 and any(w in name_l for w in kws):
                 found_bp[ck].append(full)
@@ -77,7 +77,7 @@ for cls_name in ("MaterialInstanceConstant", "Material"):
             continue
         name_l = str(ad.asset_name).lower()
         if len(found_mats) < 40 and any(w in name_l for w in ("emissive", "glow", "crystal", "marble", "gold", "obsidian", "fire", "lava", "ice", "water", "stone", "neon", "basicshape")):
-            found_mats.append(str(ad.get_soft_object_path()))
+            found_mats.append(f"{ad.package_name}.{ad.asset_name}")
 
 out = {
     "total_actors": len(actors),
