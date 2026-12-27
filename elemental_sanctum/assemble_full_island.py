@@ -198,14 +198,31 @@ class Catalog(object):
         scored.sort(key=lambda t: (-t[0], len(t[1]), t[1]))
         return [p for _, p in scored]
 
+    def _is_actor_class(self, cls):
+        u = self.unreal
+        try:
+            if cls is None:
+                return False
+            actor_cls = u.Actor.static_class()
+            if hasattr(cls, "is_child_of"):
+                return bool(cls.is_child_of(actor_cls))
+            return issubclass(cls, u.Actor)
+        except Exception:
+            return True
+
     def _load_spawnable(self, path):
         u = self.unreal
         base = path[:-2] if path.endswith("_C") else path
+        # Skip obvious non-device assets (materials, textures, audio, widgets, icons, anims)
+        low = base.lower()
+        for bad in ("/materials/", "/textures/", "/audio/", "/ui/", "/icons/", "/meshes/", "/fx/", "mi_", "m_", "t_", "s_", "wbp_", "ns_", "niagara"):
+            if bad in low:
+                return None
         # Generated class first.
         for cp in [path if path.endswith("_C") else path + "_C", path]:
             try:
                 c = u.load_class(None, cp)
-                if c:
+                if c and self._is_actor_class(c):
                     return ("class", c, cp)
             except Exception:
                 pass
@@ -214,11 +231,10 @@ class Catalog(object):
             if obj:
                 try:
                     gc = obj.generated_class()
-                    if gc:
+                    if gc and self._is_actor_class(gc):
                         return ("class", gc, base)
                 except Exception:
                     pass
-                return ("object", obj, base)
         except Exception:
             pass
         return None
@@ -229,7 +245,7 @@ class Catalog(object):
         result = None
         tried = []
         for k in [kind] + KIND_FALLBACKS.get(kind, []):
-            for p in self.candidates(k)[:12]:
+            for p in self.candidates(k)[:40]:
                 tried.append(p)
                 r = self._load_spawnable(p)
                 if r:
@@ -686,8 +702,67 @@ VERSE_DEVICES = {
 def wire_all(placer, A):
     w = Wirer(placer)
     V = {}
+    # Build a lookup of compiled Verse creative_device classes from AssetRegistry / Verse paths
+    verse_classes = {}
+    try:
+        ar = unreal.AssetRegistryHelpers.get_asset_registry()
+        for ad in ar.get_all_assets():
+            an = str(ad.asset_name)
+            pn = str(ad.package_name)
+            an_n = norm(an)
+            for vname in VERSE_DEVICES.keys():
+                if vname in verse_classes:
+                    continue
+                if norm(vname) == an_n or (norm(vname) in an_n and ("elementalsanctum" in pn.lower() or "verse" in pn.lower())):
+                    for cp in ("%s.%s_C" % (pn, an), "%s.%s" % (pn, an)):
+                        try:
+                            c = unreal.load_class(None, cp)
+                            if c:
+                                verse_classes[vname] = c
+                                break
+                        except Exception:
+                            pass
+                    if vname not in verse_classes:
+                        try:
+                            obj = ad.get_asset()
+                            if obj and hasattr(obj, "generated_class") and obj.generated_class():
+                                verse_classes[vname] = obj.generated_class()
+                        except Exception:
+                            pass
+    except Exception as _ve:
+        log("VERSE_CLASS_SCAN_WARN|%s" % _ve)
+
+    # Also try direct Verse VNI class paths as fallback
+    for vname in VERSE_DEVICES.keys():
+        if vname in verse_classes:
+            continue
+        for cp in (
+            "/ElementalSanctum/_Verse/VNI/ElementalSanctum.%s" % vname,
+            "/_Verse/VNI/ElementalSanctum.%s" % vname,
+            "/ElementalSanctum/ElementalSanctum.%s" % vname,
+            "/Game/%s.%s_C" % (vname, vname),
+        ):
+            try:
+                c = unreal.load_class(None, cp)
+                if c:
+                    verse_classes[vname] = c
+                    break
+            except Exception:
+                pass
+
+    vx_idx = 0
     for name, aliases in VERSE_DEVICES.items():
         a = placer.find_verse_device(aliases, [name] + aliases)
+        if a is None and name in verse_classes:
+            try:
+                loc = unreal.Vector(float(-300 + vx_idx * 120), -300.0, float(placer.base_z if hasattr(placer, "base_z") else 100.0))
+                a = unreal.EditorLevelLibrary.spawn_actor_from_class(verse_classes[name], loc, unreal.Rotator(0.0, 0.0, 0.0))
+                if a:
+                    a.set_actor_label("ES_Verse_" + name)
+                    log("VERSE_DEVICE_SPAWNED|%s|%s" % (name, a.get_class().get_path_name()))
+                    vx_idx += 1
+            except Exception as _se:
+                log("VERSE_DEVICE_SPAWN_ERR|%s|%s" % (name, _se))
         V[name] = a
         if a is None:
             w.missing_devices.append(name)
