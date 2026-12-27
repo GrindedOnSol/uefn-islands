@@ -772,7 +772,7 @@ elemental_roguelike_manager<public> := class(creative_device):
     # --- End of run: wipe or escape -> bank -> hub --------------------------
 
     ShardMultiplier(Player:player)<suspends>:int =
-        if (Shop.OwnsShardBoost(Player)?):
+        if (Shop.OwnsShardBoost[Player]):
             return 2
         1
 
