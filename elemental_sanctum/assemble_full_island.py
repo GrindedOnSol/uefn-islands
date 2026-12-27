@@ -141,14 +141,27 @@ class Catalog(object):
             try:
                 ar = self.unreal.AssetRegistryHelpers.get_asset_registry()
                 found = set()
-                try:
-                    bps = ar.get_assets_by_class(self.unreal.TopLevelAssetPath("/Script/Engine", "Blueprint"), True)
-                except Exception:
+                bps = []
+                for cls_name in ("Blueprint", "BlueprintGeneratedClass"):
+                    try:
+                        bps.extend(ar.get_assets_by_class(self.unreal.TopLevelAssetPath("/Script/Engine", cls_name), True))
+                    except Exception:
+                        pass
+                if not bps:
                     bps = ar.get_all_assets()
                 for a in bps:
                     pkg = str(a.package_name)
-                    if pkg.startswith("/CRD_") or "/Creative/Devices/" in pkg:
-                        found.add("%s.%s_C" % (pkg, str(a.asset_name)))
+                    an = str(a.asset_name)
+                    if (
+                        pkg.startswith("/CRD_")
+                        or "/Creative/Devices/" in pkg
+                        or "/CreativeCoreDevices/" in pkg
+                        or "/Items/Traps/Blueprints/" in pkg
+                        or "Device_" in an
+                        or "CP_Device_" in an
+                    ):
+                        suffix = "" if an.endswith("_C") else "_C"
+                        found.add("%s.%s%s" % (pkg, an, suffix))
                 self.paths = sorted(found)
                 self.source = "asset_registry_scan"
             except Exception as e:
@@ -732,20 +745,41 @@ def wire_all(placer, A):
     except Exception as _ve:
         log("VERSE_CLASS_SCAN_WARN|%s" % _ve)
 
-    # Also try direct Verse VNI class paths as fallback
+    # Also try direct Verse paths across all discovered project roots + /ElementalSanctum/_Verse.<name>
+    roots = ["/ElementalSanctum", "/_Verse"]
+    try:
+        ar2 = unreal.AssetRegistryHelpers.get_asset_registry()
+        for r in ar2.get_sub_paths("/", False):
+            rs = str(r)
+            if "elemental" in rs.lower() or "sanctum" in rs.lower() or "architect" in rs.lower():
+                if rs not in roots:
+                    roots.append(rs)
+    except Exception:
+        pass
+    log("VERSE_SCAN_ROOTS|%s" % ",".join(roots))
     for vname in VERSE_DEVICES.keys():
         if vname in verse_classes:
             continue
-        for cp in (
-            "/ElementalSanctum/_Verse/VNI/ElementalSanctum.%s" % vname,
+        cands = []
+        for rt in roots:
+            cands.extend([
+                "%s/_Verse.%s" % (rt, vname),
+                "%s/_Verse/VNI/ElementalSanctum.%s" % (rt, vname),
+                "%s/_Verse/VNI/%s.%s" % (rt, rt.strip("/"), vname),
+                "%s/%s.%s_C" % (rt, vname, vname),
+                "%s.%s" % (rt, vname),
+            ])
+        cands.extend([
+            "/ElementalSanctum/_Verse.%s" % vname,
             "/_Verse/VNI/ElementalSanctum.%s" % vname,
-            "/ElementalSanctum/ElementalSanctum.%s" % vname,
             "/Game/%s.%s_C" % (vname, vname),
-        ):
+        ])
+        for cp in cands:
             try:
                 c = unreal.load_class(None, cp)
                 if c:
                     verse_classes[vname] = c
+                    log("VERSE_CLASS_RESOLVED|%s|%s" % (vname, cp))
                     break
             except Exception:
                 pass
@@ -900,11 +934,42 @@ def main():
         with unreal.ScopedEditorTransaction("Assemble Elemental Sanctum Release 2"):
             A = build(placer)
             w, V = wire_all(placer, A)
+            # Deduplicate IslandSettings actors so UEFN validation has exactly 1 IslandSettings
+            try:
+                is_actors = []
+                for a in unreal.EditorLevelLibrary.get_all_level_actors():
+                    cn = a.get_class().get_name().lower()
+                    lb = a.get_actor_label().lower()
+                    if "islandsettings" in cn or "island_settings" in cn or "island settings" in lb or lb == "islandsettings":
+                        is_actors.append(a)
+                if len(is_actors) > 1:
+                    for dup in is_actors[1:]:
+                        unreal.EditorLevelLibrary.destroy_actor(dup)
+                    log("ISLAND_SETTINGS_DEDUPED|kept=1|removed=%d" % (len(is_actors) - 1))
+                else:
+                    log("ISLAND_SETTINGS_OK|count=%d" % len(is_actors))
+            except Exception as _ise:
+                log("ISLAND_SETTINGS_WARN|%s" % _ise)
         try:
             unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
             log("LEVEL_SAVED")
         except Exception as e:
             log("LEVEL_SAVE_SKIPPED|%s" % e)
+        try:
+            all_a = unreal.EditorLevelLibrary.get_all_level_actors()
+            summary = [
+                "ES_R2_STATUS_SUMMARY",
+                "TOTAL_ACTORS=%d" % len(all_a),
+                "PLACED=%d FAILED=%d" % (len(placer.placed), len(placer.failed)),
+                "WIRED=%d MANUAL=%d" % (len(w.wired), len(w.manual)),
+                "VERSE_FOUND=%d/%d" % (sum(1 for v in V.values() if v is not None), len(VERSE_DEVICES)),
+                "VERSE_KEYS=" + ",".join("%s:%s" % (k, "OK" if V.get(k) else "MISSING") for k in VERSE_DEVICES),
+                "FAILED_SAMPLE=" + ",".join(str(x[0]) for x in placer.failed[:10]),
+            ]
+            with open(r"C:\Users\user\es_r2_status.txt", "w", encoding="utf-8") as sf:
+                sf.write("\n".join(summary) + "\n")
+        except Exception as _se:
+            log("SUMMARY_WARN|%s" % _se)
     except Exception:
         err = traceback.format_exc()
         log(err)
