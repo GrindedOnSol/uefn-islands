@@ -87,7 +87,7 @@ tycoon_economy_module<public> := class(creative_device):
         if (Floored := Floor[Raw * CollectorBoost * IncomeMultiplier(Save)]):
             set Gained = Floored
         if (Gained > 0):
-            if (set SavedTycoonPlayers[Player] = tycoon_save_data{Cash := Save.Cash + Gained, LifetimeCash := Save.LifetimeCash + Gained, MakeTycoonSave<constructor>(Save)}) {}
+            if (set SavedTycoonPlayers[Player] = tycoon_save_data{Version := Save.Version, Cash := Save.Cash + Gained, GeneratorsOwned := Save.GeneratorsOwned, CollectorLevel := Save.CollectorLevel, Rebirths := Save.Rebirths, LifetimeCash := Save.LifetimeCash + Gained}) {}
 
     GeneratorCost(Save:tycoon_save_data)<transacts>:int =
         # Cost grows 15% per generator owned. Placeholder curve; tune in playtest.
@@ -103,17 +103,17 @@ tycoon_economy_module<public> := class(creative_device):
             Save := GetTycoon(Player)
             Cost := GeneratorCost(Save)
             if (Save.Cash >= Cost):
-                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Cash := Save.Cash - Cost, GeneratorsOwned := Save.GeneratorsOwned + 1, MakeTycoonSave<constructor>(Save)}) {}
+                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Version := Save.Version, Cash := Save.Cash - Cost, GeneratorsOwned := Save.GeneratorsOwned + 1, CollectorLevel := Save.CollectorLevel, Rebirths := Save.Rebirths, LifetimeCash := Save.LifetimeCash}) {}
 
     OnUpgradeCollector(Agent:agent):void =
         if (Player := player[Agent]):
             Save := GetTycoon(Player)
             Cost := CollectorBaseCost * (Save.CollectorLevel + 1)
             if (Save.Cash >= Cost):
-                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Cash := Save.Cash - Cost, CollectorLevel := Save.CollectorLevel + 1, MakeTycoonSave<constructor>(Save)}) {}
+                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Version := Save.Version, Cash := Save.Cash - Cost, GeneratorsOwned := Save.GeneratorsOwned, CollectorLevel := Save.CollectorLevel + 1, Rebirths := Save.Rebirths, LifetimeCash := Save.LifetimeCash}) {}
 
     OnRebirth(Agent:agent):void =
         if (Player := player[Agent]):
             Save := GetTycoon(Player)
             if (Save.Cash >= RebirthCashRequirement):
-                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Cash := 0, GeneratorsOwned := 1, CollectorLevel := 0, Rebirths := Save.Rebirths + 1, MakeTycoonSave<constructor>(Save)}) {}
+                if (set SavedTycoonPlayers[Player] = tycoon_save_data{Version := Save.Version, Cash := 0, GeneratorsOwned := 1, CollectorLevel := 0, Rebirths := Save.Rebirths + 1, LifetimeCash := Save.LifetimeCash}) {}

@@ -300,8 +300,8 @@ elemental_roguelike_manager<public> := class(creative_device):
 
     # --- Safe map & math helpers --------------------------------------------
 
-    GetPlayerInt(Map:[player]int, Player:player):int =
-        if (Val := Map[Player]):
+    GetPlayerInt(PlayerTable:[player]int, Player:player):int =
+        if (Val := PlayerTable[Player]):
             return Val
         0
 
