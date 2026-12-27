@@ -226,10 +226,14 @@ class Catalog(object):
     def _load_spawnable(self, path):
         u = self.unreal
         base = path[:-2] if path.endswith("_C") else path
-        # Skip obvious non-device assets (materials, textures, audio, widgets, icons, anims)
+        # Skip obvious non-device assets (materials, textures, widgets, icons, meshes, niagara)
         low = base.lower()
-        for bad in ("/materials/", "/textures/", "/audio/", "/ui/", "/icons/", "/meshes/", "/fx/", "mi_", "m_", "t_", "s_", "wbp_", "ns_", "niagara"):
-            if bad in low:
+        bname = low.split(".")[-1].split("/")[-1]
+        for bad_dir in ("/materials/", "/textures/", "/ui/", "/icons/", "/meshes/", "/fx/", "niagara"):
+            if bad_dir in low:
+                return None
+        for bad_pfx in ("mi_", "m_", "t_", "s_", "wbp_", "ns_"):
+            if bname.startswith(bad_pfx):
                 return None
         # Generated class first.
         for cp in [path if path.endswith("_C") else path + "_C", path]:
@@ -717,33 +721,54 @@ def wire_all(placer, A):
     V = {}
     # Build a lookup of compiled Verse creative_device classes from AssetRegistry / Verse paths
     verse_classes = {}
+    verse_debug = []
     try:
         ar = unreal.AssetRegistryHelpers.get_asset_registry()
         for ad in ar.get_all_assets():
             an = str(ad.asset_name)
             pn = str(ad.package_name)
+            cls_n = str(ad.asset_class_path.asset_name) if hasattr(ad, "asset_class_path") else ""
+            if cls_n != "VerseClass" and "Blueprint" not in cls_n:
+                continue
             an_n = norm(an)
             for vname in VERSE_DEVICES.keys():
                 if vname in verse_classes:
                     continue
-                if norm(vname) == an_n or (norm(vname) in an_n and ("elementalsanctum" in pn.lower() or "verse" in pn.lower())):
-                    for cp in ("%s.%s_C" % (pn, an), "%s.%s" % (pn, an)):
+                if norm(vname) == an_n:
+                    try:
+                        obj = ad.get_asset()
+                        if obj:
+                            if hasattr(obj, "generated_class") and obj.generated_class():
+                                verse_classes[vname] = obj.generated_class()
+                            else:
+                                verse_classes[vname] = obj
+                            verse_debug.append("AR_OK:%s=%s.%s" % (vname, pn, an))
+                            break
+                    except Exception as _ae:
+                        verse_debug.append("AR_ERR:%s=%s" % (vname, _ae))
+                    for cp in ("%s.%s" % (pn, an), "%s.%s_C" % (pn, an)):
                         try:
-                            c = unreal.load_class(None, cp)
+                            c = unreal.load_class(None, cp) or unreal.load_object(None, cp)
                             if c:
                                 verse_classes[vname] = c
+                                verse_debug.append("LOAD_OK:%s=%s" % (vname, cp))
                                 break
                         except Exception:
                             pass
-                    if vname not in verse_classes:
-                        try:
-                            obj = ad.get_asset()
-                            if obj and hasattr(obj, "generated_class") and obj.generated_class():
-                                verse_classes[vname] = obj.generated_class()
-                        except Exception:
-                            pass
     except Exception as _ve:
-        log("VERSE_CLASS_SCAN_WARN|%s" % _ve)
+        verse_debug.append("SCAN_ERR:%s" % _ve)
+    # Direct GUID fallback for ElementalSanctum project mount
+    for vname in VERSE_DEVICES.keys():
+        if vname in verse_classes:
+            continue
+        cp = "/00e036ed-ac33-42d4-8fdc-f813c78103c3/_Verse.%s" % vname
+        try:
+            c = unreal.load_class(None, cp) or unreal.load_object(None, cp)
+            if c:
+                verse_classes[vname] = c
+                verse_debug.append("GUID_OK:%s" % vname)
+        except Exception as _ge:
+            verse_debug.append("GUID_ERR:%s=%s" % (vname, _ge))
 
     # Also try direct Verse paths across all discovered project roots + /ElementalSanctum/_Verse.<name>
     roots = ["/ElementalSanctum", "/_Verse"]
@@ -790,11 +815,23 @@ def wire_all(placer, A):
         if a is None and name in verse_classes:
             try:
                 loc = unreal.Vector(float(-300 + vx_idx * 120), -300.0, float(placer.base_z if hasattr(placer, "base_z") else 100.0))
-                a = unreal.EditorLevelLibrary.spawn_actor_from_class(verse_classes[name], loc, unreal.Rotator(0.0, 0.0, 0.0))
+                vc = verse_classes[name]
+                a = None
+                try:
+                    a = unreal.EditorLevelLibrary.spawn_actor_from_class(vc, loc, unreal.Rotator(0.0, 0.0, 0.0))
+                except Exception as _e1:
+                    verse_debug.append("SPAWN_CLS_ERR:%s=%s" % (name, _e1))
+                if a is None:
+                    try:
+                        a = unreal.EditorLevelLibrary.spawn_actor_from_object(vc, loc, unreal.Rotator(0.0, 0.0, 0.0))
+                    except Exception as _e2:
+                        verse_debug.append("SPAWN_OBJ_ERR:%s=%s" % (name, _e2))
                 if a:
                     a.set_actor_label("ES_Verse_" + name)
                     log("VERSE_DEVICE_SPAWNED|%s|%s" % (name, a.get_class().get_path_name()))
                     vx_idx += 1
+                else:
+                    verse_debug.append("SPAWN_NONE:%s" % name)
             except Exception as _se:
                 log("VERSE_DEVICE_SPAWN_ERR|%s|%s" % (name, _se))
         V[name] = a
@@ -852,6 +889,7 @@ def wire_all(placer, A):
         for prop in ["OpenShopButton", "UseReviveButton", "GaleBootsModulator", "ArmoryPassGranter"]:
             w.wire(V[H], H, prop, A.get(prop))
         w.wire(V[H], H, "Manager", m)
+    w.verse_debug = verse_debug
     return w, V
 
 
@@ -935,20 +973,30 @@ def main():
             A = build(placer)
             w, V = wire_all(placer, A)
             # Deduplicate IslandSettings actors so UEFN validation has exactly 1 IslandSettings
+            is_info = "unknown"
             try:
                 is_actors = []
                 for a in unreal.EditorLevelLibrary.get_all_level_actors():
                     cn = a.get_class().get_name().lower()
                     lb = a.get_actor_label().lower()
-                    if "islandsettings" in cn or "island_settings" in cn or "island settings" in lb or lb == "islandsettings":
+                    if (
+                        "islandsettings" in cn
+                        or "island_settings" in cn
+                        or "minigamesettings" in cn
+                        or "island settings" in lb
+                        or "islandsettings" in lb
+                    ):
                         is_actors.append(a)
+                is_info = "found=%d(%s)" % (len(is_actors), ",".join("%s[%s]" % (x.get_actor_label(), x.get_class().get_name()) for x in is_actors[:5]))
                 if len(is_actors) > 1:
                     for dup in is_actors[1:]:
                         unreal.EditorLevelLibrary.destroy_actor(dup)
-                    log("ISLAND_SETTINGS_DEDUPED|kept=1|removed=%d" % (len(is_actors) - 1))
+                    is_info += "|removed=%d" % (len(is_actors) - 1)
+                    log("ISLAND_SETTINGS_DEDUPED|%s" % is_info)
                 else:
-                    log("ISLAND_SETTINGS_OK|count=%d" % len(is_actors))
+                    log("ISLAND_SETTINGS_OK|%s" % is_info)
             except Exception as _ise:
+                is_info = "err=%s" % _ise
                 log("ISLAND_SETTINGS_WARN|%s" % _ise)
         try:
             unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
@@ -965,6 +1013,8 @@ def main():
                 "VERSE_FOUND=%d/%d" % (sum(1 for v in V.values() if v is not None), len(VERSE_DEVICES)),
                 "VERSE_KEYS=" + ",".join("%s:%s" % (k, "OK" if V.get(k) else "MISSING") for k in VERSE_DEVICES),
                 "FAILED_SAMPLE=" + ",".join(str(x[0]) for x in placer.failed[:10]),
+                "ISLAND_SETTINGS=" + is_info,
+                "VERSE_DEBUG=" + " | ".join(getattr(w, "verse_debug", [])[:10]),
             ]
             with open(r"C:\Users\user\es_r2_status.txt", "w", encoding="utf-8") as sf:
                 sf.write("\n".join(summary) + "\n")
