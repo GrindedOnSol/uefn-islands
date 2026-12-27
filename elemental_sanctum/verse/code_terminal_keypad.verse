@@ -60,10 +60,10 @@ code_terminal_keypad<public> := class(creative_device):
     # Hub lounge device (for milestone code 5319 seat glow & community code 9753 lounge perk).
     @editable LoungeCinema:hub_lounge_cinema = hub_lounge_cinema{}
 
-    var Manager:?elemental_roguelike_manager = false
+    var RewardCallback:?type{_(:player, :int, :int):void} = false
 
-    RegisterManager<public>(M:elemental_roguelike_manager):void =
-        set Manager = option{M}
+    RegisterRewardCallback<public>(Fn:type{_(:player, :int, :int):void}):void =
+        set RewardCallback = option{Fn}
 
     # --- Catalog -------------------------------------------------------------
     # 5 Milestone codes (revealed in-game when that player clears Rooms 5/10/15/20/25).
@@ -314,8 +314,8 @@ code_terminal_keypad<public> := class(creative_device):
             RegisterFailure(Player, "Reach Room {Room} to unlock this code.")
             return
         MarkCodeRedeemed(Player, C.ID)
-        if (M := Manager?):
-            M.GrantCodeReward(Player, C.RewardKind, C.Amount)
+        if (Fn := RewardCallback?):
+            Fn(Player, C.RewardKind, C.Amount)
         else:
             if (C.RewardKind = 2):
                 AddSpiritShards(Player, C.Amount)

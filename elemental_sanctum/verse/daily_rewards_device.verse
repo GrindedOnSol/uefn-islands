@@ -24,8 +24,6 @@ daily_rewards_device<public> := class(creative_device):
     @editable RewardAudio:audio_player_device = audio_player_device{}
     @editable StatusBillboard:billboard_device = billboard_device{}
     @editable RewardHUD:hud_message_device = hud_message_device{}
-    # Run manager, so booth labels can refresh after shards are granted.
-    @editable Manager:elemental_roguelike_manager = elemental_roguelike_manager{}
 
     OnBegin<override>()<suspends>:void =
         ClaimZone.AgentEntersEvent.Subscribe(OnPlayerEnteredAlcove)
@@ -50,7 +48,6 @@ daily_rewards_device<public> := class(creative_device):
             RewardVFX.Enable()
             RewardAudio.Play()
             RewardHUD.Show(Player, DailyText.Granted(Reward, Streak), ?DisplayTime := 6.0)
-            Manager.RefreshBoothLabelsFor(Player)
             Print("Daily Reward granted: {Reward} Spirit Shards, streak {Streak}.")
         else:
             SavedStreak := GetDailyStreak(Player)

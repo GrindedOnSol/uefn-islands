@@ -263,7 +263,7 @@ elemental_roguelike_manager<public> := class(creative_device):
         DBNODevice.AgentRevivedEvent.Subscribe(OnAgentRevived)
         WipeTrigger.EliminatedEvent.Subscribe(OnPlayerEliminated)
         EscapePortal.EnterEvent.Subscribe(OnEscapePortalUsed)
-        CodeTerminal.RegisterManager(Self)
+        CodeTerminal.RegisterRewardCallback(GrantCodeReward)
         InitHubTableBillboards()
 
         for (Spawner : WingSpawners):
@@ -371,6 +371,7 @@ elemental_roguelike_manager<public> := class(creative_device):
     OnStartRun(Agent:agent):void =
         if (Phase = run_phase.Hub):
             set Phase = run_phase.InRoom
+        CrystalMiner.SetHubPhase(false)
             for (Player : GetPlayspace().GetPlayers()):
                 RecordRunStarted(Player)
                 if (set RunBoons[Player] = array{}) {}
@@ -393,6 +394,7 @@ elemental_roguelike_manager<public> := class(creative_device):
     EnterRoom(Room:int):void =
         set CurrentRoom = Room
         set Phase = run_phase.InRoom
+        CrystalMiner.SetHubPhase(false)
 
         # Calculate enemy count for this room (scaled gently by party size on non-boss rooms).
         var BaseEnemies:int = 8
@@ -792,6 +794,7 @@ elemental_roguelike_manager<public> := class(creative_device):
         set CurrentRoom = 0
         set AliveEnemies = 0
         set Phase = run_phase.Hub
+        CrystalMiner.SetHubPhase(true)
 
     OnPlayerEliminated(Agent:agent):void =
         if (Player := player[Agent], (Phase = run_phase.InRoom or Phase = run_phase.BoonChoice)):

@@ -39,7 +39,10 @@ lobby_crystal_miner<public> := class(creative_device):
     @editable ShatterAudio:audio_player_device = audio_player_device{}
     @editable CounterBillboard:billboard_device = billboard_device{}
     # Run manager, used to award crystal shards only while players are in the hub.
-    @editable Manager:elemental_roguelike_manager = elemental_roguelike_manager{}
+    var HubActive:logic = true
+
+    SetHubPhase<public>(Active:logic):void =
+        set HubActive = Active
 
     HitThrottleSeconds:float = 0.35
     GoldPerHit:int = 1
@@ -83,7 +86,7 @@ lobby_crystal_miner<public> := class(creative_device):
             CountHit(Player, Now)
 
     CountHit(Player:player, Now:float):void =
-        InHub := Manager.IsHubPhase()
+        InHub := HubActive
         if (not InHub?):
             return
         HitVFX.Enable()
@@ -129,7 +132,7 @@ lobby_crystal_miner<public> := class(creative_device):
         ShatterVFX.Enable()
         ShatterAudio.Play()
         for (Player : GetPlayspace().GetPlayers()):
-            InHub := Manager.IsHubPhase()
+            InHub := HubActive
             if (InHub?):
                 AddSpiritShards(Player, ShatterBonusShards)
         Print("Crystal Shatter! +{ShatterBonusShards} Spirit Shards to everyone in the Sanctum.")

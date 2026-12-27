@@ -20,7 +20,6 @@ in_island_shop<public> := class(creative_device):
 
     @editable OpenShopButton:button_device = button_device{}
     @editable UseReviveButton:button_device = button_device{}
-    @editable Manager:elemental_roguelike_manager = elemental_roguelike_manager{}
     @editable ShopEnabled:logic = false
     @editable GaleBootsModulator:movement_modulator_device = movement_modulator_device{}
     @editable ArmoryPassGranter:item_granter_device = item_granter_device{}
